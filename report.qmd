@@ -1,11 +1,6 @@
 ---
 title: "survival models"
-format:
-  html:
-    toc: true
-    toc-depth: 5
-    toc-location: left
-    embed-resources: true
+format: pdf
 editor: visual
 ---
 
@@ -231,7 +226,7 @@ check_cens(0.2, 1.5, 0.5)   # crossing
 library(dplyr)
 library(tidyr)
 
-results <- read.csv("results2.csv")
+results <- read.csv("results.csv")
 
 # Reshape to long format: one row per scenario x method
 power_long <- results |>
@@ -308,3 +303,65 @@ ggplot(curve_df, aes(x = t, y = surv, colour = group)) +
 3.  **Crossing:** new is below old early on, the curves cross shortly after month 6, and new is above old afterwards.
 
 4.  **RMST:** the area under each curve up to month 24. In the crossing scenario, the area lost before the crossing roughly cancels the area gained after it, so the true 24-month RMST difference is only 0.097849, even though the hazards clearly differ.
+
+# Part 4: Weighted log-rank test and MaxCombo
+
+Cox and log-rank give every event time the same weight, which is why they struggle when the effect is not constant. Two additions:
+
+-   **Weighted log-rank test, FH(0, 1)** (Fleming-Harrington weights): the weight at event time t is the share of patients who have already had the event, $1 - S(t)$, so late events count more than early ones. This suits a delayed effect.
+-   **MaxCombo:** run four log-rank tests with different weights (equal, early, late, middle) and use the largest \|Z\|. Its p-value comes from the joint normal distribution of the four correlated statistics, so we do not need to know the shape of the effect in advance.
+
+Both tests only say whether the survival curves differ. They do not give an effect size like the HR or the RMST difference.
+
+## The new tests on one dataset per scenario
+
+```{r}
+rbind(proportional = run_weighted(d_ph),
+      delayed      = run_weighted(d_delay),
+      crossing     = run_weighted(d_cross))
+```
+
+On the same crossing dataset where Cox and log-rank gave p = 0.09, both new tests give p below 0.0001.
+
+## Power of all five methods
+
+```{r}
+# results was read from results.csv in the reshape chunk above
+power_long5 <- results |>
+  pivot_longer(
+    cols = c(reject_cox, reject_logrank, reject_rmst, reject_wlr, reject_maxcombo),
+    names_to = "method",
+    values_to = "reject"
+  )
+
+ggplot(power_long5, aes(x = n, y = reject, colour = method)) +
+  geom_line() +
+  geom_point() +
+  # Dashed line marks the 5% significance level
+  geom_hline(yintercept = 0.05, linetype = "dashed") +
+  facet_grid(cens ~ shape) +
+  scale_x_continuous(breaks = c(100, 300, 600)) +
+  labs(x = "Sample size per group", y = "Reject rate")
+```
+
+## Reject rates in one setting (censoring 0.2, n = 300)
+
+```{r}
+results |>
+  filter(cens == 0.2, n == 300) |>
+  select(shape, reject_cox, reject_rmst, reject_wlr, reject_maxcombo)
+```
+
+**Results summary** (1000 replications per scenario)
+
+1.  **Type I error (null rows):** the reject rate of the weighted log-rank test is between 0.049 and 0.067, and that of MaxCombo between 0.043 and 0.077. The highest value (0.077, n = 100, censoring 0.5) is about 3 × its Monte Carlo SE above 5%, so MaxCombo is slightly liberal with small samples and heavy censoring.
+
+2.  **Crossing curves:** this is where the new tests help most. At censoring 0.2 and n = 300, the reject rate is 0.750 for Cox, 0.997 for the weighted test and 0.994 for MaxCombo; at censoring 0.5 and n = 600 it is 0.143 for Cox against 0.979 and 0.969. The weighted tests pick up the late benefit of the new treatment, while the early harm and the late benefit cancel in the HR.
+
+3.  **Delayed effect:** the new tests are also stronger, especially in small samples (censoring 0.2, n = 100: Cox 0.773, RMST 0.322, weighted 0.885, MaxCombo 0.843).
+
+4.  **Proportional hazards:** MaxCombo loses almost nothing compared with Cox (0.967 vs 0.971 at censoring 0.2, n = 300), while the weighted test FH(0, 1) loses power (0.884) because it ignores early events.
+
+5.  **Choosing a test:** FH(0, 1) is the best single test here because the effect is late, but in a real trial the shape is unknown in advance. MaxCombo is nearly as good as the best test in every scenario, so it is the safer choice.
+
+6.  **Interpretation:** a significant weighted test says the curves differ, not that the new treatment is better overall. In the crossing scenario the true 24-month RMST difference is only 0.097849.
